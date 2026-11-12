@@ -1,0 +1,62 @@
+name: Publish VS Code Extension
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: marketplace-publish
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: .nvmrc
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          cache: true
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Verify tag matches package version
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          expected="v$(node -p "require('./package.json').version")"
+          if [[ "${GITHUB_REF_NAME}" != "${expected}" ]]; then
+            echo "::error::Tag ${GITHUB_REF_NAME} does not match package.json version ${expected}"
+            exit 1
+          fi
+
+      - name: Run type checks
+        run: pnpm run check
+
+      - name: Run tests
+        run: pnpm test
+
+      - name: Publish to Visual Studio Marketplace
+        id: publish
+        run: pnpm run publish:marketplace
+
+      - name: Explain OIDC exchange failure
+        if: failure() && steps.publish.outcome == 'failure'
+        run: |
+          echo "::error::Marketplace 拒绝了 GitHub OIDC 换票请求。"
+          echo "::error::请核对 Marketplace 的 Trusted Publishing 策略：Repository owner=zgia, Repository=vscode-chinese-conv, Workflow=publish.yml, Environment=production。"
+          echo "::error::若策略完全一致仍报 401，可能是 Marketplace 侧已知问题，请查看 https://github.com/microsoft/vsmarketplace/issues/2392"
